@@ -4,9 +4,30 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    openapi-generator.url = "path:/Users/matt/src/openapi-generator";
+
+    pyproject-nix = {
+      url = "github:pyproject-nix/pyproject.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    uv2nix = {
+      url = "github:pyproject-nix/uv2nix";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    pyproject-build-systems = {
+      url = "github:pyproject-nix/build-system-pkgs";
+      inputs = {
+        pyproject-nix.follows = "pyproject-nix";
+        uv2nix.follows = "uv2nix";
+        nixpkgs.follows = "nixpkgs";
+      };
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs = { self, nixpkgs, flake-utils, openapi-generator, uv2nix, pyproject-nix, pyproject-build-systems }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -14,13 +35,28 @@
           config.allowUnfree = true;
         };
 
-        python = pkgs.python3.withPackages (ps: with ps; [
-          requests
-          urllib3
-          python-dateutil
-          pydantic
-          typing-extensions
-        ]);
+        python = pkgs.python312;
+        
+        openapi-generator-cli-pkg = openapi-generator.packages.${system}.openapi-generator-cli;
+
+        workspace = uv2nix.lib.workspace.loadWorkspace {
+          workspaceRoot = ./.;
+        };
+
+        pyprojectOverlay = workspace.mkPyprojectOverlay {
+          sourcePreference = "wheel";
+        };
+
+        pythonSet = (pkgs.callPackage pyproject-nix.build.packages {
+          inherit python;
+        }).overrideScope (
+          nixpkgs.lib.composeManyExtensions [
+            pyproject-build-systems.overlays.default
+            pyprojectOverlay
+          ]
+        );
+
+        pythonEnv = pythonSet.mkVirtualEnv "dummyclient-py" workspace.deps.default;
 
         generateScript = pkgs.writeScriptBin "generate" ''
           #!${pkgs.bash}/bin/bash
@@ -33,13 +69,13 @@
             rm -rf generated
           fi
           
-          # Generate Python client using openapi-generator-cli
-          ${pkgs.openapi-generator-cli}/bin/openapi-generator-cli generate \
+          # Generate Python client using local openapi-generator-cli
+          ${openapi-generator-cli-pkg}/bin/openapi-generator-cli generate \
             -i dummy.openapi.json \
             -g python \
             -o generated \
             --package-name dummy_server_client \
-            --additional-properties=packageName="dummy_server_client",packageVersion="1.0.0"
+            --additional-properties=packageName="dummy_server_client",packageVersion="1.0.0",generateLazyImports=false
           
           echo "✅ Python client generated in ./generated/"
           echo ""
@@ -66,7 +102,7 @@
           echo ""
           
           # Run the Python client
-          ${python}/bin/python src/main.py
+          ${pythonEnv}/bin/python src/main.py
         '';
 
       in
@@ -90,13 +126,19 @@
 
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
-            # Tools for development/debugging
-            openapi-generator-cli
-            python
+            pythonEnv
+            uv
+            openapi-generator-cli-pkg
             
             # JSON tools for debugging
             jq
           ];
+          
+          env = {
+            UV_NO_SYNC = "1";
+            UV_PYTHON = python.interpreter;
+            UV_PYTHON_DOWNLOADS = "never";
+          };
           
           shellHook = ''
             echo "🚀 Dummy Client Python Development Environment"
@@ -116,6 +158,9 @@
             echo ""
             echo "🎯 This project tests if the C client patches are needed"
             echo "   by using the Python generator on the same OpenAPI spec."
+            echo ""
+            echo "🔧 Using uv for Python dependency management"
+            echo "   Dependencies resolved from pyproject.toml with uv"
           '';
         };
       }
