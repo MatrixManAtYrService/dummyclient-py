@@ -18,6 +18,8 @@
           requests
           urllib3
           python-dateutil
+          pydantic
+          typing-extensions
         ]);
 
         generateScript = pkgs.writeScriptBin "generate" ''
