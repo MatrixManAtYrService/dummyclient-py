@@ -126,7 +126,10 @@
 
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
+            ruff
+            python312Packages.python-lsp-ruff
             pythonEnv
+            pyright
             uv
             openapi-generator-cli-pkg
             
